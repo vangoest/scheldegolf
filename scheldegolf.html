@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Getijgolf in een goot, stap 1: balkjes water (met uitleg)</title>
+<style>
+:root{--bg:#eef2f5;--ink:#14222e;--mut:#56677a;--line:#c9d3dc;--acc:#0b6e8a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI","Avenir Next",system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:14px}
+h1{font-size:20px;font-weight:600;margin:0 0 2px}
+.sub{color:var(--mut);margin:0 0 10px;max-width:78ch}
+canvas{display:block;width:100%;background:#fff;border:1px solid var(--line);border-radius:4px;touch-action:none}
+#cv{height:420px;cursor:grab}
+#tl{height:130px;margin-top:8px;cursor:ew-resize}
+.ctl{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-bottom:8px}
+.bottom{display:grid;grid-template-columns:minmax(280px,1fr) minmax(280px,1fr);gap:14px;margin-top:10px}
+@media(max-width:760px){.bottom{grid-template-columns:1fr}}
+.box{background:#fff;border:1px solid var(--line);border-radius:4px;padding:10px 14px}
+.box h2{font-size:14px;font-weight:600;margin:0 0 6px}
+.box ul{margin:0;padding-left:18px}
+.box ol{margin:0;padding-left:20px}
+#ex p{margin:0 0 8px;max-width:95ch}
+.box li{margin:3px 0}
+.box h3{font-size:13px;font-weight:600;margin:10px 0 4px;color:var(--acc)}
+.note{margin:6px 0 0;color:var(--mut)}
+button{font:inherit;padding:4px 12px;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:4px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+label{display:flex;gap:6px;align-items:center;color:var(--mut)}
+input[type=range]{width:130px;accent-color:var(--acc)}
+#ro{font-variant-numeric:tabular-nums;white-space:pre-line}
+</style>
+</head>
+<body>
+<main>
+<h1>Getijgolf in een goot, stap 1: balkjes water (met uitleg)</h1>
+<p class="sub">Elk balkje is een “schijf” water met de volle breedte en diepte van de goot en een lengte van 1 km langs de goot. Zwarte omkadering: het balkje dat je volgt (klik op een ander balkje om te wisselen). Sleep om te schuiven, scroll om te zoomen.</p>
+<div class="ctl">
+ <button id="play">⏸ Pauze</button>
+ <label>Snelheid <input id="spd" type="range" min="0" max="100" value="55"><span id="spdv"></span></label>
+ <label>Verticale overdrijving <input id="ev" type="range" min="500" max="2400" step="100" value="1800"><span id="evv"></span></label>
+ <span><button id="zin">Zoom +</button> <button id="zout">Zoom −</button> <button id="zr">Reset</button></span>
+</div>
+<canvas id="cv"></canvas>
+<canvas id="tl"></canvas>
+<div class="bottom">
+ <div class="box"><h2>Uitleg</h2><h3>Input</h3><ul id="as1"></ul><p class="note" id="asn"></p><h3>Berekening</h3><ul id="as3"></ul></div>
+ <div class="box"><h2>Nu</h2><div id="ro"></div></div>
+</div>
+</main>
+<script>
+const NROWS=1; // 1 = kolommen, 50 = cellen met lagen
+// ---- parameters (hier aanpassen voor try-and-error)
+const STN=[['Prosperpolder',56],['Antwerpen',77.6],['Hemiksem',89.1],['Temse',98.3],['Dendermonde',121.8]]; // km t.o.v. Vlissingen
+const g=9.81, b=200, BED=-10, LW=0, HW=5, T=12*3600+25*60, XH=Math.round(STN[2][1]*1000), XMIN=49000, XMAX=129000;
+const X0MIN=XMIN-40000, X0MAX=XMAX+40000, D0=1000;      // gesimuleerd domein en balkbreedte (m)
+const dmin=LW-BED, dmax=HW-BED, hm=(dmin+dmax)/2, h0=2*dmin*dmax/(dmin+dmax); // h0 = diepte van een balkje op rustlengte (harmonisch gemiddelde)
+const eps=(dmax-dmin)/(dmax+dmin);               // u0/c, afgeleid uit het getijverschil
+const w=2*Math.PI/T, c=Math.sqrt(g*h0), k=w/c, u0=eps*c, xi0=u0/w, lam=c*T;
+const NB=Math.round((X0MAX-X0MIN)/D0), TL=1.6*T;
+const fmt=(v,d=1)=>v.toFixed(d).replace('.',','), sg=(v,d=1)=>(v<0?'−':'+')+fmt(Math.abs(v),d);
+const p2=n=>String(n).padStart(2,'0'), klok=s=>p2(Math.floor(s/3600))+':'+p2(Math.floor(s%3600/60));
+const $=id=>document.getElementById(id);
+
+// ---- Lagrangiaanse lineaire golf: positie x = x0 + xi(x0,t); lengte van een balkje = D0·(1 − eps·cos θ)
+const xi=(x0,t)=>xi0*Math.sin(w*t-k*x0);
+function levelAt(xe,t){let x0=xe;for(let n=0;n<30;n++)x0=xe-xi(x0,t);return h0/(1-eps*Math.cos(w*t-k*x0))}
+
+// ---- tijdbalk: begint bij LW te Hemiksem
+let t0=0,bv=1e9;for(let s=0;s<T;s+=60){const v=levelAt(XH,s);if(v<bv){bv=v;t0=s}}
+const arg=(a,z,mx)=>{let best=a,bb=levelAt(XH,t0+a);for(let s=a;s<=z;s+=60){const v=levelAt(XH,t0+s);if(mx?v>bb:v<bb){bb=v;best=s}}return best};
+const ext=[0,arg(.25*T,.75*T,1),arg(.75*T,1.25*T,0),arg(1.25*T,1.6*T,1)];
+const cur=Array.from({length:401},(_,j)=>BED+levelAt(XH,t0+TL*j/400));
+const hmin=LW, hmax=HW;
+const thc=Math.acos((1-h0/hm)/eps), fb=(2*Math.PI-2*thc+2*eps*Math.sin(thc))/(2*Math.PI); // aandeel van de tijd onder het midden van LW en HW
+
+// ---- harmonische inhoud van de waterstand bij Hemiksem (1e harmonische = M2, 2e = M4, 3e = M6)
+const NH=720, hs=Array.from({length:NH},(_,i)=>levelAt(XH,t0+T*i/NH));
+const harm=n=>{let a=0,b=0;hs.forEach((v,i)=>{const p=2*Math.PI*n*i/NH;a+=v*Math.cos(p);b+=v*Math.sin(p)});return 2*Math.hypot(a,b)/NH};
+const m2=harm(1), m4=harm(2), m6=harm(3), lHW=D0*h0/dmax/1000, lLW=D0*h0/dmin/1000;
+
+// ---- zuivere M2-waterstand van (HW-LW)/2 als alternatieve invoer: welke eps en welk getijverschil horen daarbij?
+const m2of=e=>{let a=0,s=0;const N=256;for(let i=0;i<N;i++){const M=2*Math.PI*i/N;let th=M;for(let j=0;j<40;j++)th=M+e*Math.sin(th);const v=h0/(1-e*Math.cos(th));a+=v*Math.cos(M);s+=v*Math.sin(M)}return 2*Math.hypot(a,s)/N};
+let lo=.05,hi=.4;for(let i=0;i<40;i++){const mid=(lo+hi)/2;if(m2of(mid)<(HW-LW)/2)lo=mid;else hi=mid}
+const eps25=(lo+hi)/2, rng25=h0/(1-eps25)-h0/(1+eps25);
+
+// ---- aannames (linksonder): eerst basis, daaronder expert
+const AS1=[
+ `We beelden hier een theoretische situatie uit: een oneindig lange rechte Schelde met een constante rechthoekige dwarsdoorsnede, ${b} m breed en met de bodem ${-BED} m onder de zeespiegel (−${-BED} mTAW).`,
+ `Om het een zekere realiteit te geven leggen we een golf op met een periode van 12 u 25 min. Dit is ook de periode van een echte getijgolf. Verder willen we de situatie waarbij het HW telkens ${HW} mTAW is en het LW ${LW} mTAW.`
+];
+const ASN='* Geen wrijving, geen instroom van water stroomopwaarts, geen trechter-effect, geen reflectie. De watersnelheid is uniform over de diepte en breedte.';
+const AS3=[
+ `<b>Lineaire ondiepwatergolf (Lagrange, 1781):</b> de constante golfsnelheid is c = √(g·h) = √(${fmt(g,2)}·${h0}) = ${fmt(c)} m/s.`,
+ `<b>Continuïteitsvergelijking, lineair (vuistregel):</b> golftop / gemiddelde waterdiepte = watersnelheid / golfsnelheid, ofwel ${fmt((HW-LW)/2)} m / ${h0} m = ${fmt(u0)} m/s / ${fmt(c)} m/s. Met golftop bedoelen we de helft van het getijverschil.`,
+ `<b>Continuïteitsvergelijking, volledig:</b> om deze golf te realiseren binnen het kader van massabehoud moet deze golf de facto afwijken van een sinus (scherpe top, vlak dal). Er ontstaat dan ook een M4 (${fmt(m4/m2*100,0)} % van M2) en M2 wordt gereduceerd: M2 ${fmt(m2,2)} m, M4 ${fmt(m4,2)} m. De afwijking van een sinus zorgt ook voor een gemiddelde waterstand van ${fmt(BED+h0)} mTAW in plaats van ${fmt(BED+hm)} mTAW.`
+];
+$('as1').innerHTML=AS1.map(s=>`<li>${s}</li>`).join('');
+$('asn').textContent=ASN;
+$('as3').innerHTML=AS3.map(s=>`<li>${s}</li>`).join('');
+// ---- toestand
+let tau=0, playing=true, scrub=false, spd=1500, E=1800, vx0=XMIN, vx1=XMAX, sel=-1, W,H,W2,H2, drag=null;
+const PL=46,PR=14,PT=14,PB=40,PL2=52,PR2=14,PT2=30,PB2=34;
+const cv=$('cv'), cx=cv.getContext('2d'), tl=$('tl'), q=tl.getContext('2d');
+const pos=new Float64Array(NB+1), dep=new Float64Array(NB), pal=[], HUES=[205,160,35,335,270,95];
+for(let i=0;i<NB;i++)for(let j=0;j<5;j++)pal.push(`hsl(${HUES[Math.floor((X0MIN+i*D0)/5000)%6]},55%,${(NROWS>1?[30,41,52,62,72][j]:52)+(i%2?5:0)}%)`);
+function fit(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1;c.width=Math.round(r.width*d);c.height=Math.round(r.height*d);c.getContext('2d').setTransform(d,0,0,d,0,0);return[r.width,r.height]}
+function rs(){[W,H]=fit(cv);[W2,H2]=fit(tl)}
+function zoom(f,xm){let s=(vx1-vx0)/f;s=Math.max(5000,Math.min(XMAX-XMIN,s));const r=(xm-vx0)/(vx1-vx0);vx0=xm-r*s;vx1=vx0+s;if(vx0<XMIN){vx1+=XMIN-vx0;vx0=XMIN}if(vx1>XMAX){vx0-=vx1-XMAX;vx1=XMAX}}
+function tri(x,y,f){cx.beginPath();cx.moveTo(x,y-5);cx.lineTo(x-5,y+4);cx.lineTo(x+5,y+4);cx.closePath();if(f){cx.fillStyle='#ffd23f';cx.fill()}cx.strokeStyle='#fff';cx.lineWidth=1.5;cx.stroke()}
+
+const lab=(s,x,y)=>{cx.lineJoin='round';cx.lineWidth=3;cx.strokeStyle='#fff';cx.strokeText(s,x,y);cx.fillText(s,x,y);cx.lineWidth=1};
+function draw(){
+ const t=t0+tau;
+ for(let i=0;i<=NB;i++){const x0=X0MIN+i*D0;pos[i]=x0+xi(x0,t)}
+ const pw=W-PL-PR, hpx=pw/(vx1-vx0), vpx=Math.min(E*pw/(XMAX-XMIN),(H-PT-PB)/(dmax+.5)), Y0=H-PB;
+ const X=x=>PL+(x-vx0)*hpx, Y=z=>Y0-z*vpx;
+ cx.clearRect(0,0,W,H);cx.save();cx.beginPath();cx.rect(PL,0,pw,H);cx.clip();
+ cx.fillStyle='#8b6f4e';cx.fillRect(PL,Y0,pw,8);
+ let im=0;
+ for(let i=0;i<NB;i++){
+  const xa=pos[i],xb=pos[i+1],hc=h0*D0/(xb-xa);dep[i]=hc;if(hc>dep[im])im=i;
+  if(xb<vx0||xa>vx1)continue;
+  const ca=X(xa),cb=X(xb);
+  for(let j=0;j<NROWS;j++){cx.fillStyle=pal[i*5+(NROWS>1?Math.floor(j*5/NROWS):2)];const y1=Y(hc*(j+1)/NROWS),y0=Y(hc*j/NROWS);cx.fillRect(ca,y1,cb-ca+.7,y0-y1+.7)}
+  cx.fillStyle='rgba(255,255,255,.55)';cx.fillRect(ca,Y(hc),1,Y0-Y(hc));
+ }
+ cx.strokeStyle='#0a3550';cx.lineWidth=2;cx.beginPath();
+ for(let i=0;i<NB;i++){const m=X((pos[i]+pos[i+1])/2);i?cx.lineTo(m,Y(dep[i])):cx.moveTo(m,Y(dep[i]))}cx.stroke();
+ cx.setLineDash([6,4]);cx.strokeStyle='#8a97a3';cx.lineWidth=1;cx.beginPath();[dmin,dmax].forEach(d=>{cx.moveTo(PL,Y(d));cx.lineTo(PL+pw,Y(d))});cx.stroke();cx.setLineDash([2,3]);cx.beginPath();cx.moveTo(PL,Y(hm));cx.lineTo(PL+pw,Y(hm));cx.stroke();cx.setLineDash([8,4]);cx.strokeStyle='#14222e';cx.beginPath();cx.moveTo(PL,Y(h0));cx.lineTo(PL+pw,Y(h0));cx.stroke();
+ const xh=X(XH);cx.font='12px "Segoe UI",system-ui,sans-serif';cx.textAlign='center';
+ cx.strokeStyle='#6b7a88';cx.setLineDash([2,3]);
+ STN.forEach((s,i)=>{if(i!==2){const x=X(s[1]*1000);cx.beginPath();cx.moveTo(x,PT+16);cx.lineTo(x,Y0);cx.stroke()}});
+ cx.strokeStyle='#c0392b';cx.setLineDash([6,4]);cx.beginPath();cx.moveTo(xh,PT+16);cx.lineTo(xh,Y0);cx.stroke();cx.setLineDash([]);
+ cx.fillStyle='#c0392b';cx.beginPath();cx.arc(xh,Y(levelAt(XH,t)),4,0,7);cx.fill();
+ const dn=[];[STN[2],...STN.filter((s,i)=>i!==2)].forEach(s=>{const x=X(s[1]*1000);if(dn.every(d=>Math.abs(d-x)>=80)){dn.push(x);cx.fillStyle=s===STN[2]?'#c0392b':'#44525f';lab(s[0]+' '+fmt(s[1]),x,PT+10)}});
+ cx.textAlign='left';
+ cx.fillStyle='#14222e';lab('midden LW–HW '+fmt(BED+hm)+' mTAW',PL+6,Y(hm)-4);lab('gemiddeld waterpeil '+fmt(BED+h0)+' mTAW',PL+6,Y(h0)+14);
+ if(sel<0){sel=0;for(let i=0;i<NB;i++)if(pos[i]<=XH&&XH<pos[i+1])sel=i}
+ const sa=X(pos[sel]),sb=X(pos[sel+1]);
+ cx.strokeStyle='#111';cx.lineWidth=2;cx.strokeRect(sa,Y(dep[sel]),sb-sa,Y0-Y(dep[sel]));
+ const x0c=X0MIN+(sel+.5)*D0, xcur=(pos[sel]+pos[sel+1])/2;
+ tri(X(x0c),Y0+4,false);tri(X(xcur),Y0+4,true);
+ if(im>0&&im<NB-1){const m=X((pos[im]+pos[im+1])/2),y=Y(dep[im])-10;cx.fillStyle='#0a3550';cx.beginPath();cx.moveTo(m,y+6);cx.lineTo(m-5,y-3);cx.lineTo(m+5,y-3);cx.fill();cx.fillText('HW-top',m+8,y)}
+ cx.restore();
+ cx.fillStyle='#44525f';cx.strokeStyle='#44525f';cx.lineWidth=1;cx.textAlign='center';
+ const span=(vx1-vx0)/1000, st=[1,2,5,10,20].find(s=>pw/(span/s)>=60)||20;
+ for(let km=Math.ceil(vx0/1000/st)*st;km*1000<=vx1;km+=st){const px=X(km*1000);cx.fillRect(px,Y0+10,1,5);cx.fillText(km,px,H-16)}
+ cx.fillText('km t.o.v. Vlissingen (zeezijde links, stroomopwaarts rechts)',PL+pw/2,H-3);
+ cx.textAlign='right';[-10,-5,0,5].forEach(z=>{const y=Y(z-BED);cx.fillRect(PL-6,y,6,1);cx.fillText(String(z).replace('-','−'),PL-9,y+4)});cx.fillText('mTAW',PL-9,PT+10);
+ cx.textAlign='right';cx.fillText('verticaal ×'+Math.round(vpx/hpx)+' overdreven',W-PR,H-3);
+ const th=w*t-k*x0c, len=pos[sel+1]-pos[sel];
+ $('ro').textContent=`Tijd na LW Hemiksem: ${klok(tau)} u\nWaterstand Hemiksem (vast punt): ${fmt(BED+levelAt(XH,t))} mTAW\nGolfsnelheid c = ${fmt(c)} m/s (de golfvorm)\n\nOmkaderd balkje (rustpositie ${fmt(x0c/1000)} km):\n  nu op ${fmt(xcur/1000)} km, verplaatsing ${sg((xcur-x0c)/1000)} km\n  watersnelheid u = ${sg(u0*Math.cos(th))} m/s (+ = stroomopwaarts)\n  lengte ${fmt(len/1000,2)} km × diepte ${fmt(h0*D0/len)} m = ${fmt(len/1000*h0*D0/len)} km·m (constant)`;
+}
+
+function drawTL(){
+ const pw=W2-PL2-PR2, ph=H2-PT2-PB2, X=s=>PL2+s/TL*pw, Y=v=>PT2+ph*(1-(v-hmin)/(hmax-hmin));
+ q.clearRect(0,0,W2,H2);q.setLineDash([4,4]);q.strokeStyle='#b6c1cb';q.lineWidth=1;q.beginPath();q.moveTo(PL2,Y(BED+h0));q.lineTo(PL2+pw,Y(BED+h0));q.stroke();q.setLineDash([]);
+ q.strokeStyle='#0a3550';q.lineWidth=2;q.beginPath();cur.forEach((v,j)=>{const x=X(TL*j/400),y=Y(v);j?q.lineTo(x,y):q.moveTo(x,y)});q.stroke();
+ q.font='12px "Segoe UI",system-ui,sans-serif';q.textAlign='center';
+ ext.forEach((s,i)=>{const hw=i%2,x=X(s),y=Y(BED+levelAt(XH,t0+s));q.fillStyle='#0a3550';q.beginPath();q.arc(x,y,3.5,0,7);q.fill();q.fillStyle='#333';q.fillText((hw?'HW ':'LW ')+klok(s),x,hw?y-8:y+16)});
+ const xc=X(tau);q.strokeStyle='#c0392b';q.lineWidth=1.5;q.beginPath();q.moveTo(xc,PT2);q.lineTo(xc,PT2+ph);q.stroke();
+ q.fillStyle='#c0392b';q.beginPath();q.arc(xc,Y(BED+levelAt(XH,t0+tau)),4,0,7);q.fill();
+ q.fillStyle='#56677a';q.textAlign='right';q.fillText(fmt(hmax),PL2-6,Y(hmax)+4);q.fillText(fmt(hmin),PL2-6,Y(hmin)+4);q.fillText(fmt(BED+h0),PL2-6,Y(BED+h0)+4);
+ q.fillText('waterstand bij Hemiksem (mTAW), stippellijn = gemiddeld peil; klik of sleep om de tijd te kiezen',W2-PR2,H2-6);
+}
+
+// ---- interactie
+$('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'⏸ Pauze':'▶ Start'};
+function upd(){spd=200*Math.pow(40,$('spd').value/100);E=+$('ev').value;$('spdv').textContent=`${Math.round(spd)}× (1 s = ${fmt(spd/60,0)} min)`;$('evv').textContent='×'+E}
+$('spd').oninput=upd;$('ev').oninput=upd;upd();
+$('zin').onclick=()=>zoom(1.6,(vx0+vx1)/2);$('zout').onclick=()=>zoom(1/1.6,(vx0+vx1)/2);$('zr').onclick=()=>{vx0=XMIN;vx1=XMAX};
+const xAt=e=>vx0+(e.offsetX-PL)/(W-PL-PR)*(vx1-vx0);
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.25:.8,xAt(e))},{passive:false});
+cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,v:vx0,m:0};cv.setPointerCapture(e.pointerId);cv.style.cursor='grabbing'});
+cv.addEventListener('pointermove',e=>{if(!drag)return;const dx=e.clientX-drag.x,s=vx1-vx0;drag.m=Math.max(drag.m,Math.abs(dx));const n=Math.max(XMIN,Math.min(XMAX-s,drag.v-dx*s/(W-PL-PR)));vx0=n;vx1=n+s});
+cv.addEventListener('pointerup',e=>{if(drag&&drag.m<4){const xm=xAt(e);for(let i=0;i<NB;i++)if(pos[i]<=xm&&xm<pos[i+1])sel=i}drag=null;cv.style.cursor='grab'});
+const setT=e=>{tau=Math.max(0,Math.min(TL,(e.offsetX-PL2)/(W2-PL2-PR2)*TL))};
+tl.addEventListener('pointerdown',e=>{scrub=true;tl.setPointerCapture(e.pointerId);setT(e)});
+tl.addEventListener('pointermove',e=>{if(scrub)setT(e)});
+tl.addEventListener('pointerup',()=>{scrub=false});
+addEventListener('resize',rs);rs();
+let last=performance.now();
+(function frame(now){const dt=Math.min(.1,(now-last)/1000);last=now;if(playing&&!scrub){tau+=dt*spd;if(tau>TL)tau-=TL}draw();drawTL();requestAnimationFrame(frame)})(last);
+</script>
+</body>
+</html>
